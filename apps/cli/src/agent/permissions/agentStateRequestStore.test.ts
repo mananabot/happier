@@ -6,6 +6,10 @@ import {
     CLAUDE_LOCAL_PERMISSION_BRIDGE_STOPPED_REASON,
 } from '@happier-dev/agents';
 import type { AgentState } from '@/api/types';
+import {
+    MAX_RETAINED_COMPLETED_AGENT_STATE_REQUESTS,
+    MAX_RETAINED_COMPLETED_AGENT_STATE_REQUESTS_BYTES,
+} from '@/api/session/agentStateRecords';
 import { AgentStateRequestStore } from './agentStateRequestStore';
 import type { PermissionRequestPushSender } from '@/settings/notifications/permissionRequestPush';
 
@@ -351,5 +355,72 @@ describe('AgentStateRequestStore', () => {
         });
 
         expect(session.agentState.requests!.perm_generated).toBeUndefined();
+    });
+
+    it('bounds plain auto-approved completedRequests while preserving allowlist-carrying entries', async () => {
+        const session = new FakeSession();
+        const store = new AgentStateRequestStore({ session, logPrefix: '[Test]' });
+
+        await store.recordCompletedRequest({
+            requestId: 'allowlist-old',
+            toolName: 'Bash',
+            toolInput: { command: 'ls' },
+            createdAt: 1,
+            status: 'approved',
+            decision: 'approved_for_session',
+            allowedTools: ['Bash(ls:*)'],
+        });
+        await store.recordCompletedRequest({
+            requestId: 'updated-perm-old',
+            toolName: 'Write',
+            toolInput: { path: 'a.ts' },
+            createdAt: 2,
+            status: 'approved',
+            decision: 'approved_for_session',
+            updatedPermissions: [{ type: 'addRules', behavior: 'allow', rules: ['Write'] }],
+        });
+
+        const totalPlain = MAX_RETAINED_COMPLETED_AGENT_STATE_REQUESTS + 25;
+        for (let i = 0; i < totalPlain; i += 1) {
+            await store.recordCompletedRequest({
+                requestId: `auto-${i}`,
+                toolName: 'Read',
+                toolInput: { path: `/file-${i}` },
+                createdAt: 100 + i,
+                status: 'approved',
+                decision: 'approved',
+            });
+        }
+
+        const completed = session.agentState.completedRequests!;
+        expect(completed['allowlist-old']).toBeDefined();
+        expect(completed['updated-perm-old']).toBeDefined();
+        expect(completed['auto-0']).toBeUndefined();
+        expect(completed[`auto-${totalPlain - 1}`]).toBeDefined();
+        const plainKeys = Object.keys(completed).filter((k) => k.startsWith('auto-'));
+        expect(plainKeys).toHaveLength(MAX_RETAINED_COMPLETED_AGENT_STATE_REQUESTS);
+    });
+
+    it('bounds plain completedRequests by serialized byte budget for large tool arguments', async () => {
+        const session = new FakeSession();
+        const store = new AgentStateRequestStore({ session, logPrefix: '[Test]' });
+        const bigChunk = 'x'.repeat(32 * 1024);
+
+        for (let i = 0; i < 10; i += 1) {
+            await store.recordCompletedRequest({
+                requestId: `big-${i}`,
+                toolName: 'Write',
+                toolInput: { content: bigChunk },
+                createdAt: 1000 + i,
+                status: 'approved',
+                decision: 'approved',
+            });
+        }
+
+        const completed = session.agentState.completedRequests!;
+        expect(completed['big-9']).toBeDefined();
+        expect(completed['big-0']).toBeUndefined();
+        const serializedBytes = Buffer.byteLength(JSON.stringify(completed), 'utf8');
+        expect(serializedBytes).toBeLessThanOrEqual(MAX_RETAINED_COMPLETED_AGENT_STATE_REQUESTS_BYTES);
     });
 });

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { AgentState } from '@/api/types';
 import { deepEqual } from '@/utils/deterministicJson';
 import { hasPermissionResponseClaimV1, isSameAgentStateRequestOccurrence } from '@/agent/permissions/agentStateRequestStore';
-import { cloneStringKeyedRecordToNullProto } from './agentStateRecords';
+import { cloneStringKeyedRecordToNullProto, pruneCompletedAgentStateRequests } from './agentStateRecords';
 import { lazySchema } from '@happier-dev/protocol';
 
 type CompletedRequest = NonNullable<AgentState['completedRequests']>[string];
@@ -48,6 +48,7 @@ export function applyAgentStateRequestSettlement(current: AgentState, settlement
     const requests = cloneStringKeyedRecordToNullProto(current.requests);
     const completedRequests = cloneStringKeyedRecordToNullProto(current.completedRequests);
     let didChange = false;
+    const settledIds: string[] = [];
     for (const entry of settlement.entries) {
         const request = requests[entry.requestId];
         if (entry.requestAbsent && request !== undefined) continue;
@@ -61,7 +62,14 @@ export function applyAgentStateRequestSettlement(current: AgentState, settlement
         if (entry.removeRequest) delete requests[entry.requestId];
         // The encrypted local boundary is parsed above before projecting into the existing wire type.
         completedRequests[entry.requestId] = entry.completed as CompletedRequest;
+        settledIds.push(entry.requestId);
         didChange = true;
     }
-    return didChange ? { ...current, requests, completedRequests } : current;
+    return didChange
+        ? {
+            ...current,
+            requests,
+            completedRequests: pruneCompletedAgentStateRequests(completedRequests, { preserveIds: settledIds }),
+        }
+        : current;
 }

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentState } from '@/api/types';
+import { MAX_RETAINED_COMPLETED_AGENT_STATE_REQUESTS } from './agentStateRecords';
 import { applyAgentStateRequestSettlement, buildAgentStateRequestSettlement } from './agentStateRequestSettlement';
 
 describe('exact AgentState request settlement', () => {
@@ -72,5 +73,35 @@ describe('exact AgentState request settlement', () => {
         const claimed = { ...foreground, permissionResponseClaimV1: { owner: 'new-runtime' } };
         expect(applyAgentStateRequestSettlement({ requests: { foreground: claimed } }, intent).requests)
             .toEqual({ foreground: claimed });
+    });
+
+    it('prunes plain completedRequests when rebasing settlements onto a large state', () => {
+        const existing: NonNullable<AgentState['completedRequests']> = {};
+        for (let i = 0; i < MAX_RETAINED_COMPLETED_AGENT_STATE_REQUESTS + 10; i += 1) {
+            existing[`old-${i}`] = {
+                tool: 'Read',
+                arguments: { i },
+                createdAt: i,
+                completedAt: i,
+                status: 'approved',
+            };
+        }
+        const newer = {
+            tool: 'Write',
+            arguments: { path: 'fresh' },
+            createdAt: 10_000,
+            completedAt: 10_001,
+            status: 'approved' as const,
+        };
+        const replay = buildAgentStateRequestSettlement(
+            { completedRequests: existing },
+            { completedRequests: { ...existing, fresh: newer } },
+            { automaticHistory: true },
+        );
+        expect(replay.entries).toHaveLength(1);
+        const settled = applyAgentStateRequestSettlement({ completedRequests: existing }, replay);
+        expect(settled.completedRequests?.fresh).toEqual(newer);
+        expect(settled.completedRequests?.['old-0']).toBeUndefined();
+        expect(Object.keys(settled.completedRequests ?? {})).toHaveLength(MAX_RETAINED_COMPLETED_AGENT_STATE_REQUESTS);
     });
 });

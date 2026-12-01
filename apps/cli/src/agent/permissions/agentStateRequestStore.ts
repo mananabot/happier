@@ -5,6 +5,7 @@ import {
     applyAgentStateRequestPushNotifiedAt,
     clonePlainObjectToNullProto,
     cloneStringKeyedRecordToNullProto,
+    pruneCompletedAgentStateRequests,
 } from '@/api/session/agentStateRecords';
 import {
     getSessionNotificationAgentDisplayName,
@@ -399,6 +400,7 @@ export class AgentStateRequestStore {
 
             expectedCompletion = completedEntry as AgentStateCompletedEntry;
             completedRequests[params.requestId] = expectedCompletion;
+            const settledIds = [params.requestId];
             for (const [id, request] of Object.entries(requests)) {
                 if (id === params.requestId) continue;
                 if (!isAgentStateRequestCoveredByCompletedRequests({
@@ -417,13 +419,14 @@ export class AgentStateRequestStore {
                 if (typeof completedEntry.reason === 'string') equivalentCompleted.reason = completedEntry.reason;
                 if (typeof completedEntry.decision === 'string') equivalentCompleted.decision = completedEntry.decision;
                 completedRequests[id] = equivalentCompleted as AgentStateCompletedEntry;
+                settledIds.push(id);
                 this.markPermissionRequestCompletedBestEffort(id);
             }
 
             const nextState: AgentState = {
                 ...currentState,
                 requests,
-                completedRequests,
+                completedRequests: pruneCompletedAgentStateRequests(completedRequests, { preserveIds: settledIds }),
             };
             completedRequest = true;
             return nextState;
@@ -493,7 +496,10 @@ export class AgentStateRequestStore {
                 }
                 completedRequests[params.requestId] = entry;
                 recordedCompletion = true;
-                return { ...currentState, completedRequests } satisfies AgentState;
+                return {
+                    ...currentState,
+                    completedRequests: pruneCompletedAgentStateRequests(completedRequests, { preserveIds: [params.requestId] }),
+                } satisfies AgentState;
             },
             { retainPermissionCompletionsOnFailure: true },
         )).then(() => {
@@ -524,6 +530,7 @@ export class AgentStateRequestStore {
                 const completedRequests = cloneStringKeyedRecordToNullProto(currentState.completedRequests);
                 const now = Date.now();
 
+                const canceledIds: string[] = [];
                 for (const [id, request] of Object.entries(pendingRequests)) {
                     const expected = selected.get(id);
                     if (!expected || !isSameAgentStateRequestOccurrence(request, expected)) continue;
@@ -536,6 +543,7 @@ export class AgentStateRequestStore {
                         entry.decision = params.decision;
                     }
                     completedRequests[id] = entry as AgentStateCompletedEntry;
+                    canceledIds.push(id);
                     delete pendingRequests[id];
                     this.markPermissionRequestCompletedBestEffort(id);
                 }
@@ -543,7 +551,7 @@ export class AgentStateRequestStore {
                 return {
                     ...currentState,
                     requests: pendingRequests,
-                    completedRequests,
+                    completedRequests: pruneCompletedAgentStateRequests(completedRequests, { preserveIds: canceledIds }),
                 };
             },
         );
