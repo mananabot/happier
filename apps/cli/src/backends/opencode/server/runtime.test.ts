@@ -2905,6 +2905,7 @@ describe('createOpenCodeServerRuntime', () => {
 
   it('sends prompt_async with a stable OpenCode-style messageID when localId is provided and waits for session.idle', async () => {
     const client = createFakeClient();
+    client.getApiGeneration.mockResolvedValue('v1');
     const session = createFakeSession();
     const runtime = createOpenCodeServerRuntime({
       directory: '/tmp',
@@ -2951,6 +2952,42 @@ describe('createOpenCodeServerRuntime', () => {
     });
     await emitTerminalAssistantAndIdle(client, { messageId: 'msg_asst_1' });
 
+    await expect(promptPromise).resolves.toBeUndefined();
+  });
+
+  it('strips unsupported legacy config overrides on OpenCode V2 prompts while preserving variant with explicit model', async () => {
+    const client = createFakeClient();
+    client.getApiGeneration.mockResolvedValue('v2');
+    const session = createFakeSession();
+    const runtime = createOpenCodeServerRuntime({
+      directory: '/tmp',
+      session,
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createFakePermissionHandler() as unknown as ProviderEnforcedPermissionHandler,
+      onThinkingChange: vi.fn(),
+    }, {
+      createClient: async () => client as unknown as OpenCodeServerRuntimeClient,
+    });
+
+    await runtime.startOrLoad({});
+    await runtime.setSessionModel('openai/gpt-5.2');
+    await runtime.setSessionConfigOption('ultracode', 'true');
+    await runtime.setSessionConfigOption('service_tier', 'fast');
+    await runtime.setSessionConfigOption('reasoning_effort', 'high');
+    runtime.beginTurn();
+
+    const promptPromise = (runtime as any).sendPromptWithMeta({ text: 'hello v2' });
+    await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(1);
+    const firstCall = (client.sessionPromptAsync as any).mock.calls[0]?.[0] as any;
+    expect(firstCall.variant).toBe('high');
+    expect(firstCall.config).toBeUndefined();
+
+    client.__emit({
+      directory: '/tmp',
+      payload: { type: 'message.part.updated', properties: { part: { id: 'part_v2_1', type: 'text', sessionID: 'ses_1' } } },
+    });
+    await emitTerminalAssistantAndIdle(client, { messageId: 'msg_asst_v2_1' });
     await expect(promptPromise).resolves.toBeUndefined();
   });
 

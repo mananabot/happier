@@ -4507,14 +4507,19 @@ export function createOpenCodeServerRuntime(params: {
         throw error;
       }
 
+      const isV2 = (await c.getApiGeneration?.().catch(() => null)) === 'v2';
+      const effectivePromptOptions = isV2
+        ? (promptOptions.variant && model ? { variant: promptOptions.variant } : {})
+        : promptOptions;
+
       if (nativeCommand) {
         try {
-          if (promptOptions.config) {
+          if (effectivePromptOptions.config) {
             throw new ProviderPromptSubmissionRejectedBeforeEffectError('provider_rejected_before_acceptance', new Error('OpenCode native commands do not support legacy prompt config fields'));
           }
           const parts = await buildOpenCodePromptParts({ cwd: params.directory, text: '', metadata: paramsWithMeta.meta });
           await Promise.race([
-            c.sessionCommand({ sessionId: promptSessionId, ...nativeCommand, agent, model, ...(promptOptions.variant ? { variant: promptOptions.variant } : {}), parts: [...parts] }),
+            c.sessionCommand({ sessionId: promptSessionId, ...nativeCommand, agent, model, ...(effectivePromptOptions.variant ? { variant: effectivePromptOptions.variant } : {}), parts: [...parts] }),
             thisTurnDeferred.promise,
           ]);
           await paramsWithMeta.onProviderPromptSubmitted?.();
@@ -4598,7 +4603,7 @@ export function createOpenCodeServerRuntime(params: {
           messageId: messageID,
           agent,
           model,
-          ...promptOptions,
+          ...effectivePromptOptions,
           parts: [...promptParts],
         });
         const promptAsyncOutcome = await Promise.race([
