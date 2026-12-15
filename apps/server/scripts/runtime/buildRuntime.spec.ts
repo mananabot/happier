@@ -64,6 +64,8 @@ describe('buildServerRuntime', () => {
     ).join('\n');
 
     expect(bundleText).not.toContain('../../node_modules/@prisma/client/runtime/library.js');
+    expect(bundleText).not.toContain('generated/sqlite-client/runtime/library.js');
+    expect(bundleText).not.toContain('generated/mysql-client/runtime/library.js');
     expect(bundleText).not.toContain('from "@prisma/client"');
     expect(bundleText).not.toMatch(/import\s*\{[^}]+\}\s*from\s*"@prisma\/client"/);
   });
