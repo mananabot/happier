@@ -342,12 +342,15 @@ export function isPrismaErrorCode(err: unknown, code: string): boolean {
 
 type SqliteJournalMode = "WAL" | "DELETE";
 type SqliteSynchronousMode = "OFF" | "NORMAL" | "FULL" | "EXTRA";
+type SqliteTempStoreMode = "DEFAULT" | "FILE" | "MEMORY";
 
 export type SqliteRuntimePragmas = Readonly<{
     journalMode: SqliteJournalMode;
     synchronous: SqliteSynchronousMode;
     busyTimeoutMs: number;
     journalSizeLimitBytes: number;
+    cacheSizeKiB: number;
+    tempStore: SqliteTempStoreMode;
 }>;
 
 export type SqliteDatabaseUrlConnectionLimitStatus = "configured" | "missing" | "invalid";
@@ -358,6 +361,8 @@ export type SqliteStartupDiagnostics = Readonly<{
     synchronous: SqliteSynchronousMode;
     busyTimeoutMs: number;
     journalSizeLimitBytes: number;
+    cacheSizeKiB: number;
+    tempStore: SqliteTempStoreMode;
     databaseUrlSocketTimeoutSeconds: number | null;
     databaseUrlConnectionLimit: number | null;
     databaseUrlConnectionLimitStatus: SqliteDatabaseUrlConnectionLimitStatus;
@@ -369,6 +374,11 @@ export type SqliteStartupDiagnostics = Readonly<{
 // which is what allows the WAL to grow without bound between checkpoints. This bounds
 // retained WAL size as a safety net alongside the active checkpoint worker.
 const DEFAULT_SQLITE_JOURNAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024;
+// SQLite parses PRAGMA cache_size as a signed 32-bit integer; negative values specify KiB.
+const MIN_SQLITE_CACHE_SIZE_KIB = -2_147_483_647;
+// SQLite defaults to a 2 MiB page cache (-2000), which causes heavy page faults on
+// multi-gigabyte self-hosted databases. Negative values specify KiB (-65536 = 64 MiB).
+const DEFAULT_SQLITE_CACHE_SIZE_KIB = -65536;
 
 function resolveSqliteJournalModeFromEnv(env: NodeJS.ProcessEnv): SqliteJournalMode {
     const raw = String(env.HAPPIER_SQLITE_JOURNAL_MODE ?? env.HAPPY_SQLITE_JOURNAL_MODE ?? "").trim();
@@ -414,12 +424,41 @@ function resolveSqliteJournalSizeLimitBytesFromEnv(env: NodeJS.ProcessEnv): numb
     return parsed;
 }
 
+function resolveSqliteCacheSizeKiBFromEnv(env: NodeJS.ProcessEnv): number {
+    const raw = String(
+        env.HAPPIER_SQLITE_CACHE_SIZE_KIB ?? env.HAPPY_SQLITE_CACHE_SIZE_KIB ?? "",
+    ).trim();
+    if (!raw) return DEFAULT_SQLITE_CACHE_SIZE_KIB;
+    if (!/^-?\d+$/.test(raw)) {
+        throw new Error(`Invalid HAPPIER_SQLITE_CACHE_SIZE_KIB/HAPPY_SQLITE_CACHE_SIZE_KIB: ${raw}`);
+    }
+    const parsed = Number(raw);
+    if (!Number.isSafeInteger(parsed) || parsed > 0 || parsed < MIN_SQLITE_CACHE_SIZE_KIB) {
+        throw new Error(
+            `Invalid HAPPIER_SQLITE_CACHE_SIZE_KIB/HAPPY_SQLITE_CACHE_SIZE_KIB (expected <= 0 KiB within signed 32-bit range): ${raw}`,
+        );
+    }
+    return parsed === 0 ? 0 : parsed;
+}
+
+function resolveSqliteTempStoreModeFromEnv(env: NodeJS.ProcessEnv): SqliteTempStoreMode {
+    const raw = String(env.HAPPIER_SQLITE_TEMP_STORE ?? env.HAPPY_SQLITE_TEMP_STORE ?? "").trim();
+    if (!raw) return "MEMORY";
+    const normalized = raw.toUpperCase();
+    if (normalized === "DEFAULT") return "DEFAULT";
+    if (normalized === "FILE") return "FILE";
+    if (normalized === "MEMORY") return "MEMORY";
+    throw new Error(`Invalid HAPPIER_SQLITE_TEMP_STORE/HAPPY_SQLITE_TEMP_STORE: ${raw}`);
+}
+
 export function resolveSqliteRuntimePragmasFromEnv(env: NodeJS.ProcessEnv): SqliteRuntimePragmas {
     return {
         journalMode: resolveSqliteJournalModeFromEnv(env),
         synchronous: resolveSqliteSynchronousModeFromEnv(env),
         busyTimeoutMs: resolveSqliteBusyTimeoutMsFromEnv(env),
         journalSizeLimitBytes: resolveSqliteJournalSizeLimitBytesFromEnv(env),
+        cacheSizeKiB: resolveSqliteCacheSizeKiBFromEnv(env),
+        tempStore: resolveSqliteTempStoreModeFromEnv(env),
     };
 }
 
@@ -453,6 +492,8 @@ export function resolveSqliteStartupDiagnosticsFromEnv(env: NodeJS.ProcessEnv): 
         synchronous: pragmas.synchronous,
         busyTimeoutMs: pragmas.busyTimeoutMs,
         journalSizeLimitBytes: pragmas.journalSizeLimitBytes,
+        cacheSizeKiB: pragmas.cacheSizeKiB,
+        tempStore: pragmas.tempStore,
         databaseUrlSocketTimeoutSeconds: parsePositiveInteger(readSqliteDatabaseUrlSearchParam(env, "socket_timeout")),
         databaseUrlConnectionLimit,
         databaseUrlConnectionLimitStatus,
@@ -469,6 +510,8 @@ export async function applySqliteRuntimePragmas(client: PrismaClientType, env: N
     await client.$queryRawUnsafe(`PRAGMA synchronous=${pragmas.synchronous};`);
     await client.$queryRawUnsafe(`PRAGMA busy_timeout=${pragmas.busyTimeoutMs};`);
     await client.$queryRawUnsafe(`PRAGMA journal_size_limit=${pragmas.journalSizeLimitBytes};`);
+    await client.$queryRawUnsafe(`PRAGMA cache_size=${pragmas.cacheSizeKiB};`);
+    await client.$queryRawUnsafe(`PRAGMA temp_store=${pragmas.tempStore};`);
 }
 
 // Readiness checks the database on its own SQLite connection. The server-light app pool

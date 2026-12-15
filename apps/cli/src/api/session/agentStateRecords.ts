@@ -48,9 +48,77 @@ export function applyAgentStateRequestPushNotifiedAt(params: {
   return { ...params.state, requests };
 }
 
-export const MAX_RETAINED_COMPLETED_AGENT_STATE_REQUESTS = 100;
-export const MAX_RETAINED_COMPLETED_AGENT_STATE_REQUESTS_BYTES = 128 * 1024;
+export const MAX_RETAINED_COMPLETED_AGENT_STATE_REQUESTS = 32;
+export const MAX_RETAINED_COMPLETED_AGENT_STATE_REQUESTS_BYTES = 24 * 1024;
 export const MAX_RETAINED_ALLOWLIST_COMPLETED_AGENT_STATE_REQUESTS = 500;
+export const MAX_COMPLETED_AGENT_STATE_ARGUMENTS_BYTES = 4 * 1024;
+
+const MAX_COMPLETED_ARG_STRING_CHARS = 3_072;
+const MAX_COMPLETED_ARG_OBJECT_KEYS = 24;
+const MAX_COMPLETED_ARG_ARRAY_ITEMS = 16;
+const MAX_COMPLETED_ARG_DEPTH = 4;
+
+function compactCompletedArgValue(value: unknown, depth: number): unknown {
+  if (typeof value === 'string') {
+    if (value.length <= MAX_COMPLETED_ARG_STRING_CHARS) return value;
+    return `${value.slice(0, MAX_COMPLETED_ARG_STRING_CHARS)}… [truncated ${value.length - MAX_COMPLETED_ARG_STRING_CHARS} chars]`;
+  }
+  if (value === null || typeof value !== 'object') return value;
+  if (depth >= MAX_COMPLETED_ARG_DEPTH) return '[truncated]';
+  if (Array.isArray(value)) {
+    const out = value.slice(0, MAX_COMPLETED_ARG_ARRAY_ITEMS).map((item) => compactCompletedArgValue(item, depth + 1));
+    if (value.length > MAX_COMPLETED_ARG_ARRAY_ITEMS) {
+      out.push(`[+${value.length - MAX_COMPLETED_ARG_ARRAY_ITEMS} more items]`);
+    }
+    return out;
+  }
+  const entries = Object.entries(value as Record<string, unknown>);
+  const out = Object.create(null) as Record<string, unknown>;
+  const limit = Math.min(entries.length, MAX_COMPLETED_ARG_OBJECT_KEYS);
+  for (let i = 0; i < limit; i += 1) {
+    const [k, v] = entries[i]!;
+    out[k] = compactCompletedArgValue(v, depth + 1);
+  }
+  if (entries.length > MAX_COMPLETED_ARG_OBJECT_KEYS) {
+    out._truncatedKeys = entries.length - MAX_COMPLETED_ARG_OBJECT_KEYS;
+  }
+  return out;
+}
+
+/**
+ * Bound serialized tool arguments stored inside automatic `agentState.completedRequests` entries
+ * so a single large Write/Bash payload cannot bloat `Session.agentState` and every `/v2/sessions`
+ * list response. Payloads already within `maxBytes` are returned unchanged.
+ */
+export function compactCompletedAgentStateArguments(
+  toolInput: unknown,
+  maxBytes: number = MAX_COMPLETED_AGENT_STATE_ARGUMENTS_BYTES,
+): unknown {
+  let rawBytes: number;
+  try {
+    rawBytes = Buffer.byteLength(JSON.stringify(toolInput) ?? 'null', 'utf8');
+  } catch {
+    const fallback = Object.create(null) as Record<string, unknown>;
+    fallback._truncated = true;
+    return fallback;
+  }
+  if (rawBytes <= maxBytes) return toolInput;
+
+  const compacted = compactCompletedArgValue(toolInput, 0);
+  try {
+    const compactedBytes = Buffer.byteLength(JSON.stringify(compacted) ?? 'null', 'utf8');
+    if (compactedBytes <= maxBytes) return compacted;
+  } catch {
+    const fallback = Object.create(null) as Record<string, unknown>;
+    fallback._truncated = true;
+    fallback.originalBytes = rawBytes;
+    return fallback;
+  }
+  const fallback = Object.create(null) as Record<string, unknown>;
+  fallback._truncated = true;
+  fallback.originalBytes = rawBytes;
+  return fallback;
+}
 
 function hasSessionAllowlistRule(entry: unknown): boolean {
   if (!isStringKeyedRecord(entry)) return false;

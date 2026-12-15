@@ -66,7 +66,7 @@ export async function buildServerRuntime(params: BuildServerRuntimeParams): Prom
       'main.light': join(projectDir, 'sources', 'main.light.ts'),
     },
     tsconfig: join(projectDir, 'tsconfig.json'),
-    external: [...external, 'bun:sqlite'],
+    external: [...external, 'bun:sqlite', 'node:sqlite'],
     logLevel: 'silent',
     sourcemap: false,
   });

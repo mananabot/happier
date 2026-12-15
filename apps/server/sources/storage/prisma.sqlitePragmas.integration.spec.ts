@@ -53,6 +53,12 @@ describe("storage/prisma sqlite pragmas", () => {
         const [{ journal_size_limit: journalSizeLimit }] = await db.$queryRawUnsafe<
             Array<{ journal_size_limit: number | bigint }>
         >("SELECT journal_size_limit FROM pragma_journal_size_limit;");
+        const [{ cache_size: cacheSize }] = await db.$queryRawUnsafe<
+            Array<{ cache_size: number | bigint }>
+        >("SELECT cache_size FROM pragma_cache_size;");
+        const [{ temp_store: tempStore }] = await db.$queryRawUnsafe<
+            Array<{ temp_store: number | bigint }>
+        >("SELECT temp_store FROM pragma_temp_store;");
         const timeoutRows = await Promise.all(
             Array.from({ length: 16 }, () =>
                 db.$queryRawUnsafe<Array<{ timeout: number | bigint }>>("SELECT timeout FROM pragma_busy_timeout;"),
@@ -63,7 +69,34 @@ describe("storage/prisma sqlite pragmas", () => {
         expect(Number(synchronous)).toBe(1); // NORMAL
         expect(Number(timeout)).toBe(30000);
         expect(Number(journalSizeLimit)).toBe(64 * 1024 * 1024);
+        expect(Number(cacheSize)).toBe(-65536);
+        expect(Number(tempStore)).toBe(2); // MEMORY
         expect(timeoutRows.flat().map((row) => Number(row.timeout))).toEqual(Array.from({ length: 16 }, () => 30000));
+    });
+
+    it("accepts cache_size and temp_store env overrides and rejects invalid values", () => {
+        expect(resolveSqliteRuntimePragmasFromEnv({
+            HAPPIER_SQLITE_CACHE_SIZE_KIB: "-131072",
+            HAPPIER_SQLITE_TEMP_STORE: "file",
+        })).toMatchObject({
+            cacheSizeKiB: -131072,
+            tempStore: "FILE",
+        });
+        expect(Object.is(resolveSqliteRuntimePragmasFromEnv({
+            HAPPIER_SQLITE_CACHE_SIZE_KIB: "-0",
+        }).cacheSizeKiB, 0)).toBe(true);
+        expect(() => resolveSqliteRuntimePragmasFromEnv({
+            HAPPIER_SQLITE_CACHE_SIZE_KIB: "65536",
+        })).toThrow(/HAPPIER_SQLITE_CACHE_SIZE_KIB/);
+        expect(() => resolveSqliteRuntimePragmasFromEnv({
+            HAPPIER_SQLITE_CACHE_SIZE_KIB: "-3000000000",
+        })).toThrow(/HAPPIER_SQLITE_CACHE_SIZE_KIB/);
+        expect(() => resolveSqliteRuntimePragmasFromEnv({
+            HAPPIER_SQLITE_CACHE_SIZE_KIB: "64mb",
+        })).toThrow(/HAPPIER_SQLITE_CACHE_SIZE_KIB/);
+        expect(() => resolveSqliteRuntimePragmasFromEnv({
+            HAPPIER_SQLITE_TEMP_STORE: "DISK",
+        })).toThrow(/HAPPIER_SQLITE_TEMP_STORE/);
     });
 
     it("accepts negative journal_size_limit values as SQLite no-limit opt-out", () => {
@@ -129,6 +162,8 @@ describe("storage/prisma sqlite pragmas", () => {
             synchronous: "FULL",
             busyTimeoutMs: 45000,
             journalSizeLimitBytes: 64 * 1024 * 1024,
+            cacheSizeKiB: -65536,
+            tempStore: "MEMORY",
             databaseUrlSocketTimeoutSeconds: 45,
             databaseUrlConnectionLimit: 1,
             databaseUrlConnectionLimitStatus: "configured",

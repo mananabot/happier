@@ -274,7 +274,14 @@ async function createBunSqliteExecutor(params: {
     throw new Error('bun:sqlite Database is unavailable (expected Bun runtime)');
   }
   const db = new Database(params.databasePath);
-  db.exec(`PRAGMA busy_timeout=${params.busyTimeoutMs};`);
+  try {
+    db.exec(`PRAGMA busy_timeout=${params.busyTimeoutMs};`);
+  } catch (error) {
+    if (typeof db.close === 'function') {
+      db.close();
+    }
+    throw error;
+  }
 
   return Object.freeze({
     exec: (sql: string) => {
@@ -315,6 +322,107 @@ async function createBunSqliteExecutor(params: {
       }
     },
   });
+}
+
+type NodeSqliteDatabaseLike = Readonly<{
+  exec: (sql: string) => void;
+  prepare: (sql: string) => Readonly<{
+    all: () => ReadonlyArray<Record<string, unknown>>;
+    run: (...args: unknown[]) => unknown;
+  }>;
+  close?: () => void;
+}>;
+
+async function loadNodeSqliteDatabaseSync(): Promise<(new (path: string) => NodeSqliteDatabaseLike) | null> {
+  // Keep the runtime specifier typed dynamically because @types/node in this workspace predates node:sqlite.
+  const specifier: string = 'node:sqlite';
+  try {
+    const mod = (await import(specifier)) as { DatabaseSync?: new (path: string) => NodeSqliteDatabaseLike };
+    return typeof mod?.DatabaseSync === 'function' ? mod.DatabaseSync : null;
+  } catch {
+    return null;
+  }
+}
+
+async function createNodeSqliteExecutor(params: {
+  databasePath: string;
+  busyTimeoutMs: number;
+}): Promise<CloseableSqliteMigrationExecutor> {
+  const specifier: string = 'node:sqlite';
+  let mod: { DatabaseSync?: new (path: string) => NodeSqliteDatabaseLike };
+  try {
+    mod = (await import(specifier)) as { DatabaseSync?: new (path: string) => NodeSqliteDatabaseLike };
+  } catch (cause) {
+    throw new Error(
+      '[sqlite-migrations] node:sqlite DatabaseSync is unavailable (requires Bun, Node >= 22.13, or --experimental-sqlite on Node 22.5-22.12)',
+      { cause },
+    );
+  }
+  const DatabaseSync = mod?.DatabaseSync;
+  if (!DatabaseSync) {
+    throw new Error(
+      '[sqlite-migrations] node:sqlite DatabaseSync is unavailable (requires Bun, Node >= 22.13, or --experimental-sqlite on Node 22.5-22.12)',
+    );
+  }
+  const db = new DatabaseSync(params.databasePath);
+  try {
+    db.exec(`PRAGMA busy_timeout=${params.busyTimeoutMs};`);
+  } catch (error) {
+    if (typeof db.close === 'function') {
+      db.close();
+    }
+    throw error;
+  }
+
+  return Object.freeze({
+    exec: (sql: string) => {
+      db.exec(sql);
+    },
+    queryTableNames: () => {
+      const rows = db.prepare(`SELECT name FROM sqlite_master WHERE type='table'`).all();
+      const set = new Set<string>();
+      for (const row of rows) {
+        const name = String(row?.name ?? '').trim();
+        if (name) set.add(name);
+      }
+      return set;
+    },
+    queryAppliedMigrations: () => {
+      const rows = db.prepare(
+        `SELECT migration_name, checksum FROM _prisma_migrations WHERE rolled_back_at IS NULL AND finished_at IS NOT NULL`,
+      ).all();
+      const result: AppliedMigrationRecord[] = [];
+      for (const row of rows) {
+        const name = String(row?.migration_name ?? '').trim();
+        if (!name) continue;
+        result.push({
+          name,
+          checksum: String(row?.checksum ?? ''),
+        });
+      }
+      return result;
+    },
+    insertAppliedMigration: ({ name, checksum }: { name: string; checksum: string }) => {
+      db.prepare(
+        `INSERT INTO _prisma_migrations (id, checksum, finished_at, migration_name, applied_steps_count) VALUES (?, ?, CURRENT_TIMESTAMP, ?, 1)`,
+      ).run(randomUUID(), checksum, name);
+    },
+    close: () => {
+      if (typeof db.close === 'function') {
+        db.close();
+      }
+    },
+  });
+}
+
+async function createRuntimeSqliteExecutor(params: {
+  databasePath: string;
+  busyTimeoutMs: number;
+}): Promise<CloseableSqliteMigrationExecutor> {
+  if (typeof (globalThis as { Bun?: unknown }).Bun !== 'undefined') {
+    return await createBunSqliteExecutor(params);
+  }
+  return await createNodeSqliteExecutor(params);
 }
 
 export async function applySqliteMigrations(params: Readonly<{
@@ -392,9 +500,6 @@ export async function applySqliteMigrationsFromEnvironment(params: Readonly<{
   env: NodeJS.ProcessEnv;
   dataDir: string;
 }>): Promise<{ applied: string[] }> {
-  if (typeof (globalThis as { Bun?: unknown }).Bun === 'undefined') {
-    throw new Error('[sqlite-migrations] explicit SQLite migration requires the Bun runtime');
-  }
   const migrationsDir = resolveSqliteMigrationsDir(params.env, params.dataDir);
   if (!migrationsDir || !existsSync(migrationsDir)) {
     throw new Error(`SQLite migrations directory is missing: ${migrationsDir || '<empty>'}`);
@@ -406,7 +511,7 @@ export async function applySqliteMigrationsFromEnvironment(params: Readonly<{
   }
   await mkdir(dirname(dbPath), { recursive: true }).catch(() => {});
 
-  const executor = await createBunSqliteExecutor({
+  const executor = await createRuntimeSqliteExecutor({
     databasePath: dbPath,
     busyTimeoutMs: resolveSqliteMigrationBusyTimeoutMs(databaseUrl),
   });
@@ -421,10 +526,10 @@ export async function applySqliteMigrationsIfNeeded(params: Readonly<{
   env: NodeJS.ProcessEnv;
   dataDir: string;
 }>): Promise<{ applied: string[] }> {
-  if (typeof (globalThis as { Bun?: unknown }).Bun === 'undefined') {
+  if (!shouldAutoMigrateSqliteOnStart(params.env)) {
     return { applied: [] };
   }
-  if (!shouldAutoMigrateSqliteOnStart(params.env)) {
+  if (typeof (globalThis as { Bun?: unknown }).Bun === 'undefined' && !(await loadNodeSqliteDatabaseSync())) {
     return { applied: [] };
   }
   return await applySqliteMigrationsFromEnvironment(params);

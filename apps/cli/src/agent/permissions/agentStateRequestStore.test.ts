@@ -423,4 +423,23 @@ describe('AgentStateRequestStore', () => {
         const serializedBytes = Buffer.byteLength(JSON.stringify(completed), 'utf8');
         expect(serializedBytes).toBeLessThanOrEqual(MAX_RETAINED_COMPLETED_AGENT_STATE_REQUESTS_BYTES);
     });
+
+    it('compacts a single oversized automatic completedRequest payload below the byte budget', async () => {
+        const session = new FakeSession();
+        const store = new AgentStateRequestStore({ session, logPrefix: '[Test]' });
+
+        await store.recordCompletedRequest({
+            requestId: 'huge-single',
+            toolName: 'Write',
+            toolInput: { path: '/tmp/big.txt', content: 'y'.repeat(256 * 1024) },
+            createdAt: 2000,
+            status: 'approved',
+            decision: 'approved',
+        });
+
+        const completed = session.agentState.completedRequests!;
+        expect(completed['huge-single']).toBeDefined();
+        const serializedBytes = Buffer.byteLength(JSON.stringify(completed), 'utf8');
+        expect(serializedBytes).toBeLessThanOrEqual(MAX_RETAINED_COMPLETED_AGENT_STATE_REQUESTS_BYTES);
+    });
 });

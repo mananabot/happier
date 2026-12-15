@@ -5,6 +5,7 @@ import {
     applyAgentStateRequestPushNotifiedAt,
     clonePlainObjectToNullProto,
     cloneStringKeyedRecordToNullProto,
+    compactCompletedAgentStateArguments,
     pruneCompletedAgentStateRequests,
 } from '@/api/session/agentStateRecords';
 import {
@@ -471,9 +472,21 @@ export class AgentStateRequestStore {
                 }
                 const completedRequests = cloneStringKeyedRecordToNullProto<AgentStateCompletedEntry>(currentState.completedRequests);
                 const entry = Object.create(null) as AgentStateCompletedEntry & { source?: string; reason?: string };
+                const hasAllowlist =
+                    (Array.isArray(params.allowedTools) && params.allowedTools.length > 0)
+                    || (Array.isArray(params.updatedPermissions) && params.updatedPermissions.length > 0);
+                const isBridgeRecord = params.source === CLAUDE_LOCAL_PERMISSION_BRIDGE_REQUEST_SOURCE;
+                const hasExtraFields = Boolean(
+                    params.extraCompletedFields
+                    && typeof params.extraCompletedFields === 'object'
+                    && !Array.isArray(params.extraCompletedFields)
+                    && Object.keys(params.extraCompletedFields).length > 0,
+                );
                 entry.tool = params.toolName;
                 entry.kind = params.kind ?? resolveAgentRequestKind(params.toolName);
-                entry.arguments = params.toolInput;
+                entry.arguments = hasAllowlist || isBridgeRecord || hasExtraFields
+                    ? params.toolInput
+                    : compactCompletedAgentStateArguments(params.toolInput);
                 entry.createdAt = typeof params.createdAt === 'number' ? params.createdAt : Date.now();
                 entry.completedAt = Date.now();
                 entry.status = params.status as AgentStateCompletedEntry['status'];

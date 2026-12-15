@@ -1,6 +1,6 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -399,5 +399,43 @@ describe('light sqlite migrations (unit)', () => {
     expect(state.tables.has('Widget')).toBe(false);
     expect(state.applied.has('20260101000000_first')).toBe(false);
     expect(state.applied.has('20260201000000_second')).toBe(false);
+  });
+
+  it('applySqliteMigrationsIfNeeded applies migrations on Node via node:sqlite when Bun is unavailable', async () => {
+    vi.stubGlobal('Bun', undefined);
+    const dir = await mkdtemp(join(tmpdir(), 'happier-sqlite-migrations-node-'));
+    const dataDir = await mkdtemp(join(tmpdir(), 'happier-sqlite-data-node-'));
+    try {
+      const m1 = join(dir, '20260101000000_first');
+      const m2 = join(dir, '20260201000000_second');
+      await mkdir(m1, { recursive: true });
+      await mkdir(m2, { recursive: true });
+      await writeFile(join(m1, 'migration.sql'), 'CREATE TABLE Account(id INTEGER);\n', 'utf8');
+      await writeFile(join(m2, 'migration.sql'), 'CREATE TABLE Widget(id INTEGER);\n', 'utf8');
+
+      const dbPath = join(dataDir, 'happier.sqlite');
+      const env = {
+        HAPPIER_SQLITE_AUTO_MIGRATE: '1',
+        HAPPIER_SQLITE_MIGRATIONS_DIR: dir,
+        DATABASE_URL: `file:${dbPath}?socket_timeout=5`,
+      };
+
+      const first = await applySqliteMigrationsIfNeeded({ env, dataDir });
+      expect(first.applied).toEqual(['20260101000000_first', '20260201000000_second']);
+
+      const second = await applySqliteMigrationsIfNeeded({ env, dataDir });
+      expect(second.applied).toEqual([]);
+
+      const db = new DatabaseSync(dbPath);
+      try {
+        const tables = db.prepare(`SELECT name FROM sqlite_master WHERE type='table'`).all() as Array<{ name: string }>;
+        expect(tables.map((t) => t.name)).toEqual(expect.arrayContaining(['Account', 'Widget', '_prisma_migrations']));
+      } finally {
+        db.close();
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+      await rm(dataDir, { recursive: true, force: true });
+    }
   });
 });

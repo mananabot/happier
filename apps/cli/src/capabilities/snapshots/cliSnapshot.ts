@@ -107,7 +107,7 @@ function createCliSnapshotCache() {
 
 let cliSnapshotCache = createCliSnapshotCache();
 
-const DEFAULT_CLI_SNAPSHOT_PROBE_TIMEOUT_MS = process.env.CI ? 3_000 : 1_500;
+const DEFAULT_CLI_SNAPSHOT_PROBE_TIMEOUT_MS = 3_000;
 const DEFAULT_CLI_SNAPSHOT_LOGIN_STATUS_PROBE_TIMEOUT_MS = process.env.CI ? 7_000 : 6_500;
 const CLI_SNAPSHOT_PROBE_TIMEOUT = Symbol('CLI_SNAPSHOT_PROBE_TIMEOUT');
 
@@ -426,10 +426,10 @@ async function detectCliVersion(params: {
 async function probeCliVersion(params: { name: DetectCliName; resolvedPath: string; verifyVersion: boolean; probeTimeoutMs: number }): Promise<CliVersionProbeResult> {
     // Best-effort, must never throw.
     try {
-        // Ambient listing keeps each attempt short (runs in parallel for many CLIs) so one retry
-        // fits in the probe budget. Verification gives an attempt the whole (slow) budget: a
-        // slow `--version` right after an install must not read as "no version".
-        const timeoutMs = params.verifyVersion ? params.probeTimeoutMs : (process.env.CI ? 2500 : 1200);
+        // Ambient listing caps each version attempt so slow Node-backed CLIs (e.g. `gemini --version`
+        // at ~2s) can finish without tripping the outer inventory deadline, while still honoring
+        // smaller caller-supplied probe budgets. Verification gives an attempt the whole (slow) budget.
+        const timeoutMs = params.verifyVersion ? params.probeTimeoutMs : Math.min(params.probeTimeoutMs, 2500);
         const isWindows = process.platform === 'win32';
         const isCmdScript = isWindows && /\.(cmd|bat)$/i.test(params.resolvedPath);
         const needsJavaScriptRuntime = providerCliPathRequiresJavaScriptRuntime(params.resolvedPath);
