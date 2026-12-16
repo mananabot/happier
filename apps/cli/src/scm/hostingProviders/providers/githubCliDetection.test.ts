@@ -70,4 +70,45 @@ describe('githubCliDetection', () => {
             timeoutMs: 1000,
         });
     });
+
+    it('caches default gh auth detection and coalesces concurrent probes unless TTL is 0', async () => {
+        vi.resetModules();
+        const runCliCommandBestEffort = vi.fn(async () => ({
+            ok: true,
+            stdout: 'Logged in to github.com\n',
+            stderr: '',
+            exitCode: 0,
+        }));
+        vi.doMock('@/capabilities/cliAuth/shared', () => ({ runCliCommandBestEffort }));
+        vi.doMock('@/capabilities/deps/gh', () => ({
+            resolveGithubCliCommandPath: () => '/managed/tools/gh/current/bin/gh',
+        }));
+
+        const prevTtl = process.env.HAPPIER_SCM_CLI_AUTH_CACHE_TTL_MS;
+        delete process.env.HAPPIER_SCM_CLI_AUTH_CACHE_TTL_MS;
+        try {
+            const mod = await import('./githubCliDetection');
+            const [first, second] = await Promise.all([
+                mod.detectGithubCliAuth({ providerBaseUrl: 'https://github.com' }),
+                mod.detectGithubCliAuth({ providerBaseUrl: 'https://github.com' }),
+            ]);
+            const third = await mod.detectGithubCliAuth({ providerBaseUrl: 'https://github.com' });
+            expect(first).toEqual({ kind: 'authenticated', command: 'gh', host: 'github.com' });
+            expect(second).toEqual(first);
+            expect(third).toEqual(first);
+            expect(runCliCommandBestEffort).toHaveBeenCalledTimes(1);
+
+            process.env.HAPPIER_SCM_CLI_AUTH_CACHE_TTL_MS = '0';
+            await mod.detectGithubCliAuth({ providerBaseUrl: 'https://github.com' });
+            expect(runCliCommandBestEffort).toHaveBeenCalledTimes(2);
+        } finally {
+            if (prevTtl === undefined) {
+                delete process.env.HAPPIER_SCM_CLI_AUTH_CACHE_TTL_MS;
+            } else {
+                process.env.HAPPIER_SCM_CLI_AUTH_CACHE_TTL_MS = prevTtl;
+            }
+            vi.doUnmock('@/capabilities/cliAuth/shared');
+            vi.doUnmock('@/capabilities/deps/gh');
+        }
+    });
 });
