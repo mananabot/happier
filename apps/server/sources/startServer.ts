@@ -55,6 +55,7 @@ import { startPresenceRedisWorker } from '@/app/presence/presenceRedisQueue';
 import { initializeServerSentry } from '@/app/monitoring/sentry';
 import { inferAndApplyTailscaleServePublicServerUrl } from '@/app/integrations/tailscale/tailscaleServePublicUrlInference';
 import { startRetentionWorker } from '@/app/retention/runtime/startRetentionWorker';
+import { startSessionAutoArchiveWorker } from '@/app/session/archive/startSessionAutoArchiveWorker';
 import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath';
 import { initializeServerIdentityCache } from '@/app/serverIdentity/serverIdentity';
 import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
@@ -339,6 +340,12 @@ export async function startServer(flavor: ServerFlavor): Promise<void> {
         if (retentionWorker) {
             onShutdown('retention-worker', async () => {
                 retentionWorker.stop();
+            });
+        }
+        const sessionAutoArchiveWorker = startSessionAutoArchiveWorker();
+        if (sessionAutoArchiveWorker) {
+            onShutdown('keepAlive:session-auto-archive-worker', async () => {
+                await sessionAutoArchiveWorker.stop();
             });
         }
         // SQLite intentionally uses one Prisma connection. Exact table counts can hold that

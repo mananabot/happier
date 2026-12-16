@@ -20,6 +20,8 @@ export const START_SERVER_ENV_KEYS = [
   'HAPPY_SERVER_LIGHT_DATA_DIR',
   'HAPPIER_SERVER_LIGHT_DATA_DIR',
   'HAPPIER_SERVER_RETENTION__ENABLED',
+  'HAPPIER_SESSION_AUTO_ARCHIVE_INTERVAL_MS',
+  'HAPPY_SESSION_AUTO_ARCHIVE_INTERVAL_MS',
   'METRICS_ENABLED',
 ] as const
 
@@ -54,6 +56,9 @@ export function installStartServerCommonWiringMocks(): void {
   vi.mock('@/utils/logging/log', () => ({ log: vi.fn() }))
   vi.mock('@/app/retention/runtime/startRetentionWorker', () => ({
     startRetentionWorker: vi.fn(() => null),
+  }))
+  vi.mock('@/app/session/archive/startSessionAutoArchiveWorker', () => ({
+    startSessionAutoArchiveWorker: vi.fn(() => null),
   }))
   vi.mock('@/app/features/catalog/serverFeatureGate', () => ({
     isServerFeatureEnabledForRequest: vi.fn(() => false),
