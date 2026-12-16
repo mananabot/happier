@@ -69,49 +69,60 @@ export async function getGitSnapshot(input: {
         };
     }
 
-    const includedResult = await runScmCommand({
-        bin: 'git',
-        cwd: context.cwd,
-        args: ['diff', '--cached', '--numstat', '-z'],
-        timeoutMs: 10_000,
-    });
-    const pendingResult = await runScmCommand({
-        bin: 'git',
-        cwd: context.cwd,
-        args: ['diff', '--numstat', '-z'],
-        timeoutMs: 10_000,
-    });
-    const worktreesResult = await runScmCommand({
-        bin: 'git',
-        cwd: repoRoot,
-        // FR4-4: `-z` keeps worktree paths whole even when they contain newline
-        // characters. Without it, `parseGitWorktreeListPorcelain` would see a
-        // truncated path and the security intersection in `getGitWorktreesEnrichment`
-        // could admit an unrelated sibling whose absolute path matches the truncation.
-        args: ['worktree', 'list', '--porcelain', '-z'],
-        timeoutMs: 10_000,
-    });
-    const remotesResult = await runScmCommand({
-        bin: 'git',
-        cwd: repoRoot,
-        args: ['remote', '-v'],
-        timeoutMs: 10_000,
-    });
-    const remoteHeadRefsResult = await runScmCommand({
-        bin: 'git',
-        cwd: repoRoot,
-        args: ['for-each-ref', '--format=%(refname:short)%09%(symref:short)', 'refs/remotes/*/HEAD'],
-        timeoutMs: 10_000,
-    });
+    const statusRaw = statusResult.stdout ?? '';
+    const untrackedPaths = parseGitStatusPorcelainV2Z(statusRaw).notAdded;
+
+    const [
+        includedResult,
+        pendingResult,
+        worktreesResult,
+        remotesResult,
+        remoteHeadRefsResult,
+        operationState,
+        untrackedStatsByPath,
+    ] = await Promise.all([
+        runScmCommand({
+            bin: 'git',
+            cwd: context.cwd,
+            args: ['diff', '--cached', '--numstat', '-z'],
+            timeoutMs: 10_000,
+        }),
+        runScmCommand({
+            bin: 'git',
+            cwd: context.cwd,
+            args: ['diff', '--numstat', '-z'],
+            timeoutMs: 10_000,
+        }),
+        runScmCommand({
+            bin: 'git',
+            cwd: repoRoot,
+            // FR4-4: `-z` keeps worktree paths whole even when they contain newline
+            // characters. Without it, `parseGitWorktreeListPorcelain` would see a
+            // truncated path and the security intersection in `getGitWorktreesEnrichment`
+            // could admit an unrelated sibling whose absolute path matches the truncation.
+            args: ['worktree', 'list', '--porcelain', '-z'],
+            timeoutMs: 10_000,
+        }),
+        runScmCommand({
+            bin: 'git',
+            cwd: repoRoot,
+            args: ['remote', '-v'],
+            timeoutMs: 10_000,
+        }),
+        runScmCommand({
+            bin: 'git',
+            cwd: repoRoot,
+            args: ['for-each-ref', '--format=%(refname:short)%09%(symref:short)', 'refs/remotes/*/HEAD'],
+            timeoutMs: 10_000,
+        }),
+        readGitBranchOperationState(context),
+        repoRoot && untrackedPaths.length > 0 ? readUntrackedFileStats(repoRoot, untrackedPaths) : Promise.resolve({}),
+    ]);
+
     const mainWorktreePath = worktreesResult.success ? await resolveGitMainWorktreePath({
         worktreesOutput: worktreesResult.stdout,
         currentWorktreePath: repoRoot,
     }) : null;
-    const operationState = await readGitBranchOperationState(context);
-
-    const statusRaw = statusResult.stdout ?? '';
-    const untrackedPaths = parseGitStatusPorcelainV2Z(statusRaw).notAdded;
-    const untrackedStatsByPath = repoRoot && untrackedPaths.length > 0 ? await readUntrackedFileStats(repoRoot, untrackedPaths) : {};
     const remotesOutput = remotesResult.success ? (remotesResult.stdout ?? '') : '';
     const hostingProvider = resolveGitHostingProviderFromOutputs({
         statusOutput: statusRaw,

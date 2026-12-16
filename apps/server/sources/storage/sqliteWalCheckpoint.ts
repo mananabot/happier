@@ -14,6 +14,7 @@ import { log } from "@/utils/logging/log";
 // SQLite connection without making any additional frame progress.
 const DEFAULT_WAL_CHECKPOINT_INTERVAL_MS = 60_000;
 const DEFAULT_WAL_CHECKPOINT_BUSY_TIMEOUT_MS = 5_000;
+const DEFAULT_WAL_TRUNCATE_MIN_UNCHECKPOINTED_FRAMES = 1_000;
 const DEFAULT_INCREMENTAL_VACUUM_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const DEFAULT_INCREMENTAL_VACUUM_PAGES = 1_000;
 
@@ -22,6 +23,7 @@ const DEFAULT_INCREMENTAL_VACUUM_PAGES = 1_000;
 const MAX_TIMER_INTERVAL_MS = 2_147_483_647;
 // SQLite's busy timeout API also takes a signed 32-bit millisecond value.
 const MAX_SQLITE_BUSY_TIMEOUT_MS = 2_147_483_647;
+const MAX_SQLITE_WAL_TRUNCATE_MIN_UNCHECKPOINTED_FRAMES = 2_147_483_647;
 const MAX_SQLITE_INCREMENTAL_VACUUM_PAGES = 2_147_483_647;
 
 export type SqliteWalCheckpointResult = Readonly<{
@@ -101,6 +103,25 @@ export function resolveSqliteWalCheckpointBusyTimeoutMsFromEnv(env: NodeJS.Proce
 }
 
 /**
+ * Resolve the minimum number of uncheckpointed WAL frames required before
+ * escalating from non-blocking PASSIVE to blocking TRUNCATE.
+ *
+ * Env: `HAPPIER_SQLITE_WAL_TRUNCATE_MIN_UNCHECKPOINTED_FRAMES` / `HAPPY_SQLITE_WAL_TRUNCATE_MIN_UNCHECKPOINTED_FRAMES`
+ *  - unset            -> default (1000 frames, ~4 MiB at 4 KiB page size)
+ *  - positive integer -> that many uncheckpointed frames
+ */
+export function resolveSqliteWalTruncateMinUncheckpointedFramesFromEnv(env: NodeJS.ProcessEnv): number {
+    return parseUnsignedIntegerEnv({
+        env,
+        primaryKey: "HAPPIER_SQLITE_WAL_TRUNCATE_MIN_UNCHECKPOINTED_FRAMES",
+        legacyKey: "HAPPY_SQLITE_WAL_TRUNCATE_MIN_UNCHECKPOINTED_FRAMES",
+        defaultValue: DEFAULT_WAL_TRUNCATE_MIN_UNCHECKPOINTED_FRAMES,
+        maxValue: MAX_SQLITE_WAL_TRUNCATE_MIN_UNCHECKPOINTED_FRAMES,
+        allowZero: false,
+    });
+}
+
+/**
  * Resolve the interval (ms) between incremental SQLite vacuum batches.
  *
  * Env: `HAPPIER_SQLITE_INCREMENTAL_VACUUM_INTERVAL_MS` / `HAPPY_SQLITE_INCREMENTAL_VACUUM_INTERVAL_MS`
@@ -165,14 +186,35 @@ export async function checkpointSqliteWal(client: PrismaClientType): Promise<Sql
     return runSqliteWalCheckpoint(client, "TRUNCATE");
 }
 
+export type MaintainSqliteWalOptions = Readonly<{
+    /**
+     * Minimum number of uncheckpointed frames (`logFrames - checkpointedFrames`)
+     * left by PASSIVE before escalating to a blocking TRUNCATE checkpoint.
+     * Defaults to 1 so direct callers retain immediate backlog truncation,
+     * while the background worker passes a higher threshold to avoid stalling
+     * concurrent API traffic on routine 1-frame active writes.
+     */
+    minUncheckpointedFramesForTruncate?: number;
+}>;
+
 /**
  * Advance WAL frames without invoking SQLite's busy handler first. A blocking reset
- * is useful only when PASSIVE could not checkpoint every frame; when all frames are
- * already checkpointed, SQLite can recycle the WAL after the reader gap on its own.
+ * is useful only when PASSIVE could not checkpoint a meaningful backlog; when remaining
+ * frames stay below the escalation threshold, SQLite can recycle the WAL after reader
+ * gaps without blocking concurrent requests.
  */
-export async function maintainSqliteWal(client: PrismaClientType): Promise<SqliteWalCheckpointResult> {
+export async function maintainSqliteWal(
+    client: PrismaClientType,
+    options?: MaintainSqliteWalOptions,
+): Promise<SqliteWalCheckpointResult> {
     const passive = await runSqliteWalCheckpoint(client, "PASSIVE");
-    if (passive.logFrames <= passive.checkpointedFrames) {
+    const rawMinFrames = options?.minUncheckpointedFramesForTruncate;
+    const minUncheckpointedFrames =
+        typeof rawMinFrames === "number" && Number.isFinite(rawMinFrames) && rawMinFrames >= 1
+            ? Math.trunc(rawMinFrames)
+            : 1;
+    const uncheckpointedFrames = Math.max(0, passive.logFrames - passive.checkpointedFrames);
+    if (uncheckpointedFrames < minUncheckpointedFrames) {
         return passive;
     }
     return checkpointSqliteWal(client);
@@ -184,7 +226,9 @@ export type SqliteIncrementalVacuumWorkerHandle = Readonly<{ stop: () => Promise
 export type StartSqliteWalCheckpointWorkerOptions = Readonly<{
     client: PrismaClientType;
     intervalMs: number;
-    // Injectable for tests; defaults to PASSIVE-first maintenance with TRUNCATE only for backlog.
+    minUncheckpointedFramesForTruncate?: number;
+    env?: NodeJS.ProcessEnv;
+    // Injectable for tests; defaults to PASSIVE-first maintenance with TRUNCATE only for real backlog.
     runCheckpoint?: (client: PrismaClientType) => Promise<SqliteWalCheckpointResult>;
 }>;
 
@@ -201,7 +245,11 @@ export function startSqliteWalCheckpointWorker(
     if (options.intervalMs <= 0) {
         return null;
     }
-    const runCheckpoint = options.runCheckpoint ?? maintainSqliteWal;
+    const minUncheckpointedFramesForTruncate =
+        options.minUncheckpointedFramesForTruncate
+        ?? resolveSqliteWalTruncateMinUncheckpointedFramesFromEnv(options.env ?? process.env);
+    const runCheckpoint = options.runCheckpoint
+        ?? ((client: PrismaClientType) => maintainSqliteWal(client, { minUncheckpointedFramesForTruncate }));
 
     let stopped = false;
     let inFlight: Promise<void> | null = null;

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { mergeSessionWorkStateMetadataV1 } from '@/session/workState/sessionWorkStateMetadata';
-import { buildAcpPlanWorkState, resolveAcpPlanWorkStateItemPrefix } from '../planWorkState';
+import { applyAcpPlanSnapshotToMetadata, buildAcpPlanWorkState, resolveAcpPlanWorkStateItemPrefix } from '../planWorkState';
 import { normalizeAcpPlan } from '../normalizeAcpPlan';
 
 describe('ACP plan work-state projection', () => {
@@ -81,5 +81,49 @@ describe('ACP plan work-state projection', () => {
     expect(state.items[0]?.vendorRef).toBe('todo');
     expect(state.items[1]?.vendorRef).toBe(' todo ');
     expect(state.items[0]?.id).not.toBe(state.items[1]?.id);
+  });
+
+  it('returns existing metadata unchanged when an ACP plan snapshot has no semantic changes', () => {
+    const snapshot = normalizeAcpPlan({
+      providerId: 'agy',
+      turnId: 'turn-1',
+      source: 'proprietary',
+      merge: false,
+      items: [
+        { id: 'one', content: 'Step 1', status: 'in_progress' },
+        { id: 'two', content: 'Step 2', status: 'pending' },
+      ],
+    })!;
+    const first = applyAcpPlanSnapshotToMetadata({
+      metadata: { path: '/workspace' },
+      snapshot,
+      updatedAt: 100,
+    });
+    const repeated = applyAcpPlanSnapshotToMetadata({
+      metadata: first,
+      snapshot,
+      updatedAt: 999,
+    });
+
+    expect(repeated).toBe(first);
+    expect((repeated.sessionWorkStateV1 as { updatedAt: number }).updatedAt).toBe(100);
+
+    const changedSnapshot = normalizeAcpPlan({
+      providerId: 'agy',
+      turnId: 'turn-1',
+      source: 'proprietary',
+      merge: false,
+      items: [
+        { id: 'one', content: 'Step 1', status: 'completed' },
+        { id: 'two', content: 'Step 2', status: 'in_progress' },
+      ],
+    })!;
+    const updated = applyAcpPlanSnapshotToMetadata({
+      metadata: first,
+      snapshot: changedSnapshot,
+      updatedAt: 1000,
+    });
+    expect(updated).not.toBe(first);
+    expect((updated.sessionWorkStateV1 as { updatedAt: number }).updatedAt).toBe(1000);
   });
 });

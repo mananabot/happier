@@ -501,6 +501,8 @@ describe('CodexLikePermissionHandler', () => {
 
     const result = await handler.handleToolCall('tool-1', 'Write', { path: '/tmp/x', content: 'hi' });
     expect(result.decision).toBe('approved_for_session');
+    // Auto-decisions in yolo mode must not mint per-call allowedTools rules that bypass pruning.
+    expect(session.agentState.completedRequests['tool-1']?.allowedTools).toBeUndefined();
   });
 
   it('refuses claimed request IDs before yolo or legacy-allowlist auto decisions', async () => {

@@ -494,4 +494,122 @@ describe("sessionRoutes v1 messages pagination", () => {
             nextAfterSeq: null,
         });
     });
+
+    it("caps oversized message pages by response byte budget while preserving hasMore and cursors", async () => {
+        checkSessionAccess.mockResolvedValue({ level: "owner" });
+        const prevMaxBytes = process.env.HAPPIER_SESSION_MESSAGES_PAGE_MAX_BYTES;
+        process.env.HAPPIER_SESSION_MESSAGES_PAGE_MAX_BYTES = "1000";
+        try {
+            const t0 = new Date(1);
+            const chunk = "a".repeat(400);
+            sessionMessageFindMany.mockResolvedValue([
+                { id: "m5", seq: 5, localId: null, sidechainId: null, messageRole: "event", content: { t: "encrypted", c: chunk }, createdAt: t0, updatedAt: t0 },
+                { id: "m4", seq: 4, localId: null, sidechainId: null, messageRole: "event", content: { t: "encrypted", c: chunk }, createdAt: t0, updatedAt: t0 },
+                { id: "m3", seq: 3, localId: null, sidechainId: null, messageRole: "event", content: { t: "encrypted", c: chunk }, createdAt: t0, updatedAt: t0 },
+            ]);
+
+            const route = await createSessionRouteTestBuilder("GET", "/v1/sessions/:sessionId/messages");
+            const { response: backRes } = await route.invoke({
+                params: { sessionId: "s1" },
+                query: { limit: 150 },
+            });
+
+            // Each row estimates 400 + 256 = 656 bytes -> only 1 row fits under 1000 bytes.
+            expect(backRes).toEqual({
+                messages: [
+                    { id: "m5", seq: 5, content: { t: "encrypted", c: chunk }, localId: null, messageRole: "event", createdAt: 1, updatedAt: 1 },
+                ],
+                hasMore: true,
+                nextBeforeSeq: 5,
+                nextAfterSeq: null,
+            });
+
+            // Forward paging (afterSeq) advances nextAfterSeq cleanly too.
+            sessionMessageFindMany.mockResolvedValue([
+                { id: "m6", seq: 6, localId: null, sidechainId: null, messageRole: "event", content: { t: "encrypted", c: chunk }, createdAt: t0, updatedAt: t0 },
+                { id: "m7", seq: 7, localId: null, sidechainId: null, messageRole: "event", content: { t: "encrypted", c: chunk }, createdAt: t0, updatedAt: t0 },
+            ]);
+            const { response: fwdRes } = await route.invoke({
+                params: { sessionId: "s1" },
+                query: { afterSeq: 5, limit: 150 },
+            });
+            expect(fwdRes).toEqual({
+                messages: [
+                    { id: "m6", seq: 6, content: { t: "encrypted", c: chunk }, localId: null, messageRole: "event", createdAt: 1, updatedAt: 1 },
+                ],
+                hasMore: true,
+                nextBeforeSeq: null,
+                nextAfterSeq: 6,
+            });
+            expect(catchupReturnedInc).toHaveBeenCalledWith({ type: "session-messages-afterSeq" }, 1);
+        } finally {
+            if (prevMaxBytes === undefined) {
+                delete process.env.HAPPIER_SESSION_MESSAGES_PAGE_MAX_BYTES;
+            } else {
+                process.env.HAPPIER_SESSION_MESSAGES_PAGE_MAX_BYTES = prevMaxBytes;
+            }
+        }
+    });
+
+    it("always returns at least one message even when the first row exceeds the byte budget", async () => {
+        checkSessionAccess.mockResolvedValue({ level: "owner" });
+        const prevMaxBytes = process.env.HAPPIER_SESSION_MESSAGES_PAGE_MAX_BYTES;
+        process.env.HAPPIER_SESSION_MESSAGES_PAGE_MAX_BYTES = "500";
+        try {
+            const t0 = new Date(1);
+            const giant = "x".repeat(2000);
+            sessionMessageFindMany.mockResolvedValue([
+                { id: "m9", seq: 9, localId: null, sidechainId: null, messageRole: "event", content: { t: "encrypted", c: giant }, createdAt: t0, updatedAt: t0 },
+                { id: "m8", seq: 8, localId: null, sidechainId: null, messageRole: "event", content: { t: "encrypted", c: "tiny" }, createdAt: t0, updatedAt: t0 },
+            ]);
+
+            const route = await createSessionRouteTestBuilder("GET", "/v1/sessions/:sessionId/messages");
+            const { response: res } = await route.invoke({
+                params: { sessionId: "s1" },
+                query: { limit: 150 },
+            });
+            expect(res).toEqual({
+                messages: [
+                    { id: "m9", seq: 9, content: { t: "encrypted", c: giant }, localId: null, messageRole: "event", createdAt: 1, updatedAt: 1 },
+                ],
+                hasMore: true,
+                nextBeforeSeq: 9,
+                nextAfterSeq: null,
+            });
+        } finally {
+            if (prevMaxBytes === undefined) {
+                delete process.env.HAPPIER_SESSION_MESSAGES_PAGE_MAX_BYTES;
+            } else {
+                process.env.HAPPIER_SESSION_MESSAGES_PAGE_MAX_BYTES = prevMaxBytes;
+            }
+        }
+    });
+
+    it("allows disabling the message page byte budget with HAPPIER_SESSION_MESSAGES_PAGE_MAX_BYTES=0", async () => {
+        checkSessionAccess.mockResolvedValue({ level: "owner" });
+        const prevMaxBytes = process.env.HAPPIER_SESSION_MESSAGES_PAGE_MAX_BYTES;
+        process.env.HAPPIER_SESSION_MESSAGES_PAGE_MAX_BYTES = "0";
+        try {
+            const t0 = new Date(1);
+            const giant = "y".repeat(2000);
+            sessionMessageFindMany.mockResolvedValue([
+                { id: "m9", seq: 9, localId: null, sidechainId: null, messageRole: "event", content: { t: "encrypted", c: giant }, createdAt: t0, updatedAt: t0 },
+                { id: "m8", seq: 8, localId: null, sidechainId: null, messageRole: "event", content: { t: "encrypted", c: giant }, createdAt: t0, updatedAt: t0 },
+            ]);
+
+            const route = await createSessionRouteTestBuilder("GET", "/v1/sessions/:sessionId/messages");
+            const { response: res } = await route.invoke({
+                params: { sessionId: "s1" },
+                query: { limit: 150 },
+            });
+            expect((res as { messages: unknown[]; hasMore: boolean }).messages).toHaveLength(2);
+            expect((res as { hasMore: boolean }).hasMore).toBe(false);
+        } finally {
+            if (prevMaxBytes === undefined) {
+                delete process.env.HAPPIER_SESSION_MESSAGES_PAGE_MAX_BYTES;
+            } else {
+                process.env.HAPPIER_SESSION_MESSAGES_PAGE_MAX_BYTES = prevMaxBytes;
+            }
+        }
+    });
 });

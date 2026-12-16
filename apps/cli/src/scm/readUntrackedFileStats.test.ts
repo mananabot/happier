@@ -35,4 +35,22 @@ describe('readUntrackedFileStats', () => {
             binary: { pendingAdded: 0, isBinary: true },
         });
     });
+
+    it('reuses cached stats across repeated scans and invalidates when a file changes', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'scm-untracked-cache-'));
+        roots.push(root);
+        await writeFile(join(root, 'notes.txt'), 'a\nb\n');
+
+        expect(await readUntrackedFileStats(root, ['notes.txt'])).toEqual({
+            'notes.txt': { pendingAdded: 2, isBinary: false },
+        });
+        expect(await readUntrackedFileStats(root, ['notes.txt'])).toEqual({
+            'notes.txt': { pendingAdded: 2, isBinary: false },
+        });
+
+        await writeFile(join(root, 'notes.txt'), 'a\nb\nc\nd\n');
+        expect(await readUntrackedFileStats(root, ['notes.txt'])).toEqual({
+            'notes.txt': { pendingAdded: 4, isBinary: false },
+        });
+    });
 });

@@ -114,6 +114,71 @@ type SessionMessageListRow = Readonly<{
     deliveryResolution: unknown;
 }>;
 
+const DEFAULT_SESSION_MESSAGES_PAGE_MAX_BYTES = 384 * 1024;
+const SESSION_MESSAGE_ROW_OVERHEAD_BYTES = 256;
+
+export function resolveSessionMessagesPageMaxBytesFromEnv(
+    env: Record<string, string | undefined> = process.env,
+): number {
+    const raw = String(
+        env.HAPPIER_SESSION_MESSAGES_PAGE_MAX_BYTES
+        ?? env.HAPPY_SESSION_MESSAGES_PAGE_MAX_BYTES
+        ?? "",
+    ).trim();
+    if (!raw) return DEFAULT_SESSION_MESSAGES_PAGE_MAX_BYTES;
+    if (!/^\d+$/.test(raw)) return DEFAULT_SESSION_MESSAGES_PAGE_MAX_BYTES;
+    const parsed = Number(raw);
+    if (!Number.isSafeInteger(parsed) || parsed < 0) return DEFAULT_SESSION_MESSAGES_PAGE_MAX_BYTES;
+    return parsed;
+}
+
+function estimateSessionMessageListRowBytes(row: Pick<SessionMessageListRow, "content">): number {
+    const content = row.content as { t?: unknown; c?: unknown; v?: unknown } | null | undefined;
+    if (content && typeof content === "object") {
+        if (content.t === "encrypted" && typeof content.c === "string") {
+            return Buffer.byteLength(content.c, "utf8") + SESSION_MESSAGE_ROW_OVERHEAD_BYTES;
+        }
+        if (content.t === "plain") {
+            try {
+                return Buffer.byteLength(JSON.stringify(content.v ?? null) ?? "null", "utf8") + SESSION_MESSAGE_ROW_OVERHEAD_BYTES;
+            } catch {
+                return SESSION_MESSAGE_ROW_OVERHEAD_BYTES;
+            }
+        }
+    }
+    try {
+        return Buffer.byteLength(JSON.stringify(content ?? null) ?? "null", "utf8") + SESSION_MESSAGE_ROW_OVERHEAD_BYTES;
+    } catch {
+        return SESSION_MESSAGE_ROW_OVERHEAD_BYTES;
+    }
+}
+
+export function applySessionMessagePageByteBudget<T extends Pick<SessionMessageListRow, "content">>(
+    fetchedRows: readonly T[],
+    limit: number,
+    maxBytes: number,
+): Readonly<{ resultMessages: T[]; hasMore: boolean }> {
+    const hasMoreByLimit = fetchedRows.length > limit;
+    const candidates = hasMoreByLimit ? fetchedRows.slice(0, limit) : [...fetchedRows];
+    if (maxBytes <= 0 || candidates.length <= 1) {
+        return { resultMessages: candidates, hasMore: hasMoreByLimit };
+    }
+
+    let accumulatedBytes = estimateSessionMessageListRowBytes(candidates[0]!);
+    for (let i = 1; i < candidates.length; i += 1) {
+        const rowBytes = estimateSessionMessageListRowBytes(candidates[i]!);
+        if (accumulatedBytes + rowBytes > maxBytes) {
+            return {
+                resultMessages: candidates.slice(0, i),
+                hasMore: true,
+            };
+        }
+        accumulatedBytes += rowBytes;
+    }
+
+    return { resultMessages: candidates, hasMore: hasMoreByLimit };
+}
+
 function serializeSessionMessageListRow(v: SessionMessageListRow) {
     return {
         id: v.id,
@@ -379,8 +444,8 @@ export function registerSessionMessageRoutes(app: Fastify) {
             select: SESSION_MESSAGE_LIST_SELECT,
         });
 
-        const hasMore = messages.length > limit;
-        const resultMessages = hasMore ? messages.slice(0, limit) : messages;
+        const maxPageBytes = resolveSessionMessagesPageMaxBytesFromEnv(process.env);
+        const { resultMessages, hasMore } = applySessionMessagePageByteBudget(messages, limit, maxPageBytes);
         if (afterSeq !== undefined) {
             catchupFollowupReturnedCounter.inc({ type: 'session-messages-afterSeq' }, resultMessages.length);
         }

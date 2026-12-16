@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { buildDeterministicSessionWorkStateItemId } from '@happier-dev/protocol';
 
 import {
@@ -66,14 +67,59 @@ export function buildAcpPlanWorkState(params: Readonly<{
   };
 }
 
+function hasValidWorkStateTimestamps(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const rec = value as Record<string, unknown>;
+  if (typeof rec.updatedAt !== 'number' || !Number.isFinite(rec.updatedAt)) return false;
+  if (!Array.isArray(rec.items)) return false;
+  return rec.items.every((item) => (
+    Boolean(item)
+    && typeof item === 'object'
+    && !Array.isArray(item)
+    && typeof (item as Record<string, unknown>).updatedAt === 'number'
+    && Number.isFinite((item as Record<string, unknown>).updatedAt)
+  ));
+}
+
+function stripWorkStateTimestamps(value: unknown): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+  const rec = value as Record<string, unknown>;
+  const { updatedAt: _rootUpdatedAt, items, ...rest } = rec;
+  return {
+    ...rest,
+    items: Array.isArray(items)
+      ? items.map((item) => {
+          if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
+          const { updatedAt: _itemUpdatedAt, ...itemRest } = item as Record<string, unknown>;
+          return itemRest;
+        })
+      : items,
+  };
+}
+
 export function applyAcpPlanSnapshotToMetadata(params: Readonly<{
   metadata: unknown;
   snapshot: NormalizedAcpPlanSnapshot;
   updatedAt: number;
 }>): Record<string, unknown> {
-  return mergeSessionWorkStateMetadataV1({
+  const merged = mergeSessionWorkStateMetadataV1({
     metadata: params.metadata,
     nextOwned: buildAcpPlanWorkState({ snapshot: params.snapshot, updatedAt: params.updatedAt }),
     ownedItemIdPrefixes: [resolveAcpPlanWorkStateItemPrefix(params.snapshot.providerId)],
   });
+  const existingMeta =
+    params.metadata && typeof params.metadata === 'object' && !Array.isArray(params.metadata)
+      ? (params.metadata as Record<string, unknown>)
+      : null;
+  if (
+    existingMeta
+    && hasValidWorkStateTimestamps(existingMeta.sessionWorkStateV1)
+    && isDeepStrictEqual(
+      stripWorkStateTimestamps(existingMeta.sessionWorkStateV1),
+      stripWorkStateTimestamps(merged.sessionWorkStateV1),
+    )
+  ) {
+    return existingMeta;
+  }
+  return merged;
 }

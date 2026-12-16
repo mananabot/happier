@@ -469,16 +469,16 @@ export abstract class BasePermissionHandler {
         if (this.isPermissionRequestClaimed(toolCallId)) {
             throw new Error(`Permission request ${toolCallId} is reserved by a newer runtime`);
         }
-        const allowedTools = decision === 'approved_for_session'
-            ? [makeToolIdentifier(toolName, input)]
-            : undefined;
+        // Only explicit user responses (buildCompletedRequestForResponse) mint new
+        // session allowlist rules. Automatic decisions in yolo / already-allowlisted
+        // paths must not attach per-call `allowedTools`, which would bypass plain
+        // completedRequests pruning and bloat agentState on every tool call.
         void this.requestStore.recordCompletedRequest({
             requestId: toolCallId,
             toolName,
             toolInput: input,
             status: decision === 'denied' || decision === 'abort' ? 'denied' : 'approved',
             decision,
-            allowedTools,
         });
     }
 

@@ -472,9 +472,6 @@ export class AgentStateRequestStore {
                 }
                 const completedRequests = cloneStringKeyedRecordToNullProto<AgentStateCompletedEntry>(currentState.completedRequests);
                 const entry = Object.create(null) as AgentStateCompletedEntry & { source?: string; reason?: string };
-                const hasAllowlist =
-                    (Array.isArray(params.allowedTools) && params.allowedTools.length > 0)
-                    || (Array.isArray(params.updatedPermissions) && params.updatedPermissions.length > 0);
                 const isBridgeRecord = params.source === CLAUDE_LOCAL_PERMISSION_BRIDGE_REQUEST_SOURCE;
                 const hasExtraFields = Boolean(
                     params.extraCompletedFields
@@ -484,7 +481,8 @@ export class AgentStateRequestStore {
                 );
                 entry.tool = params.toolName;
                 entry.kind = params.kind ?? resolveAgentRequestKind(params.toolName);
-                entry.arguments = hasAllowlist || isBridgeRecord || hasExtraFields
+                // Allowlist seeding reads only `allowedTools` / `updatedPermissions`, never `arguments`.
+                entry.arguments = isBridgeRecord || hasExtraFields
                     ? params.toolInput
                     : compactCompletedAgentStateArguments(params.toolInput);
                 entry.createdAt = typeof params.createdAt === 'number' ? params.createdAt : Date.now();

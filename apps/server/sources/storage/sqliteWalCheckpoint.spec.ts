@@ -16,6 +16,7 @@ import {
     resolveSqliteIncrementalVacuumPagesFromEnv,
     resolveSqliteWalCheckpointBusyTimeoutMsFromEnv,
     resolveSqliteWalCheckpointIntervalMsFromEnv,
+    resolveSqliteWalTruncateMinUncheckpointedFramesFromEnv,
     startSqliteIncrementalVacuumWorker,
     startSqliteWalCheckpointWorker,
     type SqliteWalCheckpointResult,
@@ -184,6 +185,51 @@ describe("maintainSqliteWal", () => {
         });
         expect(queryRawUnsafe).toHaveBeenNthCalledWith(1, "PRAGMA wal_checkpoint(PASSIVE);");
         expect(queryRawUnsafe).toHaveBeenNthCalledWith(2, "PRAGMA wal_checkpoint(TRUNCATE);");
+    });
+
+    it("skips blocking TRUNCATE when uncheckpointed frames stay below minUncheckpointedFramesForTruncate", async () => {
+        const queryRawUnsafe = vi.fn(async () => [{ busy: 1, log: 120, checkpointed: 115 }]);
+        const fakeClient = { $queryRawUnsafe: queryRawUnsafe } as unknown as PrismaClientType;
+
+        await expect(
+            maintainSqliteWal(fakeClient, { minUncheckpointedFramesForTruncate: 1_000 }),
+        ).resolves.toEqual({
+            busy: 1,
+            logFrames: 120,
+            checkpointedFrames: 115,
+        });
+        expect(queryRawUnsafe).toHaveBeenCalledTimes(1);
+        expect(queryRawUnsafe).toHaveBeenCalledWith("PRAGMA wal_checkpoint(PASSIVE);");
+    });
+
+    it("escalates to TRUNCATE once uncheckpointed frames reach minUncheckpointedFramesForTruncate", async () => {
+        const queryRawUnsafe = vi.fn()
+            .mockResolvedValueOnce([{ busy: 1, log: 1_500, checkpointed: 200 }])
+            .mockResolvedValueOnce([{ busy: 0, log: 0, checkpointed: 0 }]);
+        const fakeClient = { $queryRawUnsafe: queryRawUnsafe } as unknown as PrismaClientType;
+
+        await expect(
+            maintainSqliteWal(fakeClient, { minUncheckpointedFramesForTruncate: 1_000 }),
+        ).resolves.toEqual({
+            busy: 0,
+            logFrames: 0,
+            checkpointedFrames: 0,
+        });
+        expect(queryRawUnsafe).toHaveBeenNthCalledWith(1, "PRAGMA wal_checkpoint(PASSIVE);");
+        expect(queryRawUnsafe).toHaveBeenNthCalledWith(2, "PRAGMA wal_checkpoint(TRUNCATE);");
+    });
+
+    it("resolves WAL truncate threshold from env with 1000-frame default", () => {
+        expect(resolveSqliteWalTruncateMinUncheckpointedFramesFromEnv({})).toBe(1_000);
+        expect(resolveSqliteWalTruncateMinUncheckpointedFramesFromEnv({
+            HAPPIER_SQLITE_WAL_TRUNCATE_MIN_UNCHECKPOINTED_FRAMES: "2500",
+        })).toBe(2_500);
+        expect(resolveSqliteWalTruncateMinUncheckpointedFramesFromEnv({
+            HAPPY_SQLITE_WAL_TRUNCATE_MIN_UNCHECKPOINTED_FRAMES: "500",
+        })).toBe(500);
+        expect(() => resolveSqliteWalTruncateMinUncheckpointedFramesFromEnv({
+            HAPPIER_SQLITE_WAL_TRUNCATE_MIN_UNCHECKPOINTED_FRAMES: "0",
+        })).toThrow();
     });
 });
 

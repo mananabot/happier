@@ -128,4 +128,27 @@ describe('applyProviderSessionInfoUpdate', () => {
       updatedAt: '2026-07-11T10:00:00.000Z',
     });
   });
+
+  it('returns original metadata unchanged when provider session info fields have not changed', () => {
+    const initialized = applyProviderSessionInfoUpdate({
+      metadata: createMetadata({
+        summary: { text: 'Explicit Happier title', updatedAt: 50 },
+      }),
+      provider: 'agy',
+      sessionId: 'agy-session-1',
+      observedAt: 100,
+      update: { title: 'Provider title', updatedAt: '2026-07-11T10:00:00.000Z' },
+    });
+
+    const repeated = applyProviderSessionInfoUpdate({
+      metadata: initialized,
+      provider: 'agy',
+      sessionId: 'agy-session-1',
+      observedAt: 999,
+      update: { title: 'Provider title', updatedAt: '2026-07-11T10:00:00.000Z' },
+    });
+
+    expect(repeated).toBe(initialized);
+    expect(repeated.providerSessionInfoV1?.observedAt).toBe(100);
+  });
 });

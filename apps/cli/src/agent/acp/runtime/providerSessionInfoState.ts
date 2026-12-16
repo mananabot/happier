@@ -43,6 +43,18 @@ export function applyProviderSessionInfoUpdate(params: Readonly<{
     && typeof providerTitle === 'string'
     && providerTitle.length > 0;
 
+  if (
+    sameSession
+    && current
+    && !shouldInitializeTitle
+    && hasOwn(current, 'title') === hasOwn(parsed.data, 'title')
+    && current.title === parsed.data.title
+    && hasOwn(current, 'updatedAt') === hasOwn(parsed.data, 'updatedAt')
+    && current.updatedAt === parsed.data.updatedAt
+  ) {
+    return params.metadata;
+  }
+
   return {
     ...params.metadata,
     providerSessionInfoV1: parsed.data,
